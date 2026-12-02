@@ -15,6 +15,7 @@ jobs:
         run: |
           curl -s -A "Mozilla/5.0" https://myboardgames.ir/wp-json/ | python3 -c "import json,sys; d=json.load(sys.stdin); print('NAMESPACES', d.get('namespaces'))"
           for u in "wc/store/v1/products?per_page=1" "wp/v2/posts?per_page=1"; do curl -s -D - -o /dev/null -A "Mozilla/5.0" "https://myboardgames.ir/wp-json/$u" | grep -i "x-wp-total"; done
+          curl -s -A "Mozilla/5.0" "https://myboardgames.ir/wp-json/wc/store/v1/products?search=Why%20First&_fields=id,name" | head -c 300; echo
           curl -s -A "Mozilla/5.0" https://myboardgames.ir/ | grep -ioE "(telegram|wptelegram|tlgrm)[a-z0-9_./-]*" | sort | uniq -c | head -20
       - name: Print (or send) sample posts
         if: ${{ inputs.send }}

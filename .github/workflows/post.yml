@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: "*/30 * * * *"   # every 30 minutes
   workflow_dispatch:         # "Run workflow" button
+    inputs:
+      build_backlog:
+        description: "Queue ALL products + articles to post gradually"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -27,6 +32,8 @@ jobs:
           SITE_URL: "https://myboardgames.ir"
           BACKFILL: ${{ vars.BACKFILL || '0' }}
           MAX_PER_RUN: "5"
+          BUILD_BACKLOG: ${{ inputs.build_backlog && '1' || '0' }}
+          BACKLOG_PER_RUN: ${{ vars.BACKLOG_PER_RUN || '1' }}
         run: python bot.py
       - name: Save what was posted
         run: |

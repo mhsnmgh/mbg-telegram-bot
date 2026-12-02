@@ -9,6 +9,7 @@ MAX_PER_RUN (default 5), DRY_RUN=1 to print instead of sending.
 import html
 import json
 import os
+import random
 import re
 import sys
 import time
@@ -22,6 +23,9 @@ TOKEN = os.environ.get("BOT_TOKEN", "")
 BACKFILL = os.environ.get("BACKFILL", "0") == "1"
 MAX_PER_RUN = int(os.environ.get("MAX_PER_RUN", "5"))
 DRY_RUN = os.environ.get("DRY_RUN", "0") == "1"
+BACKLOG_PER_RUN = int(os.environ.get("BACKLOG_PER_RUN", "1"))
+BUILD_BACKLOG = os.environ.get("BUILD_BACKLOG", "0") == "1"
+INCLUDE_OOS = os.environ.get("BACKLOG_INCLUDE_OOS", "0") == "1"
 STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state.json")
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -246,12 +250,83 @@ def save_state(state):
         json.dump(state, f, indent=2, ensure_ascii=False)
 
 
+def is_test_product(p):
+    name = html.unescape(p.get("name", ""))
+    sku = (p.get("sku") or "").upper()
+    price = int((p.get("prices") or {}).get("price") or 0)
+    return "تست" in name or "TEST" in sku or price < 10000
+
+
+def fetch_all(path):
+    items, page = [], 1
+    while True:
+        sep = "&" if "?" in path else "?"
+        batch = get_json(f"{SITE}{path}{sep}per_page=100&page={page}")
+        if not batch:
+            return items
+        items += batch
+        if len(batch) < 100:
+            return items
+        page += 1
+
+
+def build_backlog(state):
+    """Queue every product (shuffled) with articles dropped in at random spots."""
+    done_p, done_a = set(state.get("posted_products", [])), set(state.get("posted_posts", []))
+    prods = [p["id"] for p in fetch_all("/wp-json/wc/store/v1/products?orderby=date&order=desc")
+             if p["id"] not in done_p and not is_test_product(p)
+             and (INCLUDE_OOS or p.get("is_in_stock") is not False)]
+    posts = [a["id"] for a in fetch_all("/wp-json/wp/v2/posts?_fields=id") if a["id"] not in done_a]
+    random.shuffle(prods)
+    queue = [["products", i] for i in prods]
+    for a in posts:
+        queue.insert(random.randint(0, len(queue)), ["posts", a])
+    state["backlog"] = queue
+    print(f"Backlog built: {len(prods)} products + {len(posts)} articles = {len(queue)} posts.")
+
+
+def tehran_hour():
+    return (time.gmtime().tm_hour * 60 + time.gmtime().tm_min + 210) // 60 % 24
+
+
+def post_backlog(state, budget):
+    sent = 0
+    while state.get("backlog") and sent < budget:
+        kind, item_id = state["backlog"][0]
+        try:
+            if kind == "products":
+                item = get_json(f"{SITE}/wp-json/wc/store/v1/products/{item_id}")
+                ok_item = INCLUDE_OOS or item.get("is_in_stock") is not False
+                msg = product_message(item) if ok_item else None
+            else:
+                item = get_json(f"{SITE}/wp-json/wp/v2/posts/{item_id}?_embed=1")
+                msg = post_message(item)
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                raise
+            msg = None
+        state["backlog"].pop(0)
+        if msg and msg[3] and send(*msg):
+            state.setdefault("posted_" + kind, []).append(item_id)
+            if item_id not in state[kind]:
+                state[kind].append(item_id)
+            sent += 1
+            time.sleep(3)
+        save_state(state)
+    return sent
+
+
 def main():
     if not TOKEN and not DRY_RUN:
         sys.exit("BOT_TOKEN secret is missing.")
     state = load_state()
     first_run = state is None
     state = state or {"products": [], "posts": []}
+
+    if BUILD_BACKLOG:
+        build_backlog(state)
+        save_state(state)
+        return
 
     try:
         products = fetch_products()
@@ -261,7 +336,7 @@ def main():
 
     queue = []
     for p in products:
-        if p.get("id") not in state["products"]:
+        if p.get("id") not in state["products"] and not is_test_product(p):
             queue.append(("products", p["id"], product_message(p)))
     for a in posts:
         if a.get("id") not in state["posts"]:
@@ -283,10 +358,16 @@ def main():
             continue
         if send(text, img, btn, link):
             state[kind].append(item_id)
+            state.setdefault("posted_" + kind, []).append(item_id)
+            state["backlog"] = [b for b in state.get("backlog", []) if b != [kind, item_id]]
             sent += 1
             save_state(state)
             time.sleep(3)
-    print(f"Posted {sent} item(s); {len(queue) - sent} left for next runs.")
+    print(f"New items posted: {sent}.")
+
+    if sent == 0 and state.get("backlog") and 9 <= tehran_hour() < 23:
+        n = post_backlog(state, BACKLOG_PER_RUN)
+        print(f"Backlog posted: {n}; {len(state['backlog'])} left.")
 
 
 if __name__ == "__main__":
