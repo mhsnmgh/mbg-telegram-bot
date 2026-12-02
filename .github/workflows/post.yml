@@ -2,7 +2,7 @@ name: Post to Telegram
 
 on:
   schedule:
-    - cron: "7,37 5-19 * * *"   # every 30 min, 09:00-23:00 Tehran (off-peak minutes)
+    - cron: "23 * * * *"   # backup only; the chain below is the main clock
   workflow_dispatch:         # "Run workflow" button
     inputs:
       build_backlog:
@@ -12,14 +12,14 @@ on:
 
 permissions:
   contents: write
-
-concurrency:
-  group: telegram-post
-  cancel-in-progress: false
+  actions: write
 
 jobs:
   post:
     runs-on: ubuntu-latest
+    concurrency:
+      group: telegram-post
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -41,4 +41,26 @@ jobs:
           git config user.email "mbg-bot@users.noreply.github.com"
           git add state.json
           git diff --cached --quiet || git commit -m "Update posted items"
-          git push
+          git pull --rebase -q && git push
+
+  # GitHub's scheduler is unreliable, so each run starts the next one 30 min later.
+  # Only on a public repo, where Actions minutes are free.
+  next:
+    needs: post
+    if: ${{ always() && !github.event.repository.private && !inputs.build_backlog }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wait 30 minutes
+        run: sleep 1800
+      - name: Start the next run (unless another one is already waiting)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          others=$(gh api "repos/${{ github.repository }}/actions/workflows/post.yml/runs?per_page=20" \
+            --jq "[.workflow_runs[] | select((.status==\"queued\" or .status==\"in_progress\" or .status==\"waiting\" or .status==\"pending\") and .id != ${{ github.run_id }})] | length")
+          if [ "$others" = "0" ]; then
+            gh workflow run post.yml --repo "${{ github.repository }}" --ref main
+            echo "Next run started."
+          else
+            echo "Another run is already active ($others); not starting a duplicate."
+          fi
