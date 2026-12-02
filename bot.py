@@ -179,7 +179,7 @@ def post_message(a):
         lines += ["👇 ادامه‌ی مطلب را در سایت بخوانید", "", f"🆔 {html.escape(CHANNEL)}"]
         return "\n".join(lines)
 
-    text = build(450)
+    text = build(320)
     for n in (350, 250, 150):
         if len(text) <= 1024:
             break
