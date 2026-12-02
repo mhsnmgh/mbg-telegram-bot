@@ -1,12 +1,19 @@
-name: Inspect site data
+name: Preview posts (no sending)
 on: workflow_dispatch
 jobs:
-  inspect:
+  preview:
     runs-on: ubuntu-latest
     steps:
-      - name: Dump sample product and post
+      - uses: actions/checkout@v4
+      - name: Print what the bot would post
+        env:
+          DRY_RUN: "1"
         run: |
-          UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0"
-          curl -s -A "$UA" "https://myboardgames.ir/wp-json/wc/store/v1/products?per_page=1&search=Why%20First" | python3 -c "import json,sys; d=json.load(sys.stdin); [print(json.dumps({k:v for k,v in p.items() if k in ('name','short_description','description','attributes','categories','tags','images')},ensure_ascii=False,indent=1)[:9000]) for p in d]"
-          echo ======== POST
-          curl -s -A "$UA" "https://myboardgames.ir/wp-json/wp/v2/posts?per_page=1" | python3 -c "import json,sys; p=json.load(sys.stdin)[0]; print(json.dumps({k:p[k] for k in ('title','excerpt','link')},ensure_ascii=False)); print(p['content']['rendered'][:5000])"
+          python3 - <<'PY'
+          import bot
+          prods = bot.get_json(bot.SITE + "/wp-json/wc/store/v1/products?per_page=3&search=Why%20First") + bot.get_json(bot.SITE + "/wp-json/wc/store/v1/products?per_page=2&orderby=popularity")
+          for p in prods[:3]:
+              bot.send(*bot.product_message(p))
+          for a in bot.fetch_posts()[:2]:
+              t = bot.post_message(a); print(len(t[0]), "chars"); bot.send(*t)
+          PY

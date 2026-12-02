@@ -60,7 +60,8 @@ def fmt_price(p):
     out = f"💰 قیمت: {num} {unit}"
     if regular and raw and int(regular) > int(raw):
         r = int(regular) / (10 ** minor) if minor else int(regular)
-        out = f"💰 قیمت: <s>{f'{int(r):,}'.translate(FA_DIGITS).replace(',', '٬')}</s> ← {num} {unit}"
+        pct = round(100 * (int(regular) - int(raw)) / int(regular))
+        out = f"🔥 {str(pct).translate(FA_DIGITS)}٪ تخفیف\n💰 قیمت: <s>{f'{int(r):,}'.translate(FA_DIGITS).replace(',', '٬')}</s> ← {num} {unit}"
     return out
 
 
@@ -81,29 +82,109 @@ def fetch_posts():
     return get_json(f"{SITE}/wp-json/wp/v2/posts?per_page=10&_embed=1")
 
 
+SPEC_RULES = [  # (keywords, emoji, label)
+    (("تعداد بازیکن",), "👥", "تعداد بازیکن"),
+    (("مدت", "زمان بازی"), "⏱", "زمان بازی"),
+    (("سن", "رده سنی"), "🧒", "رده سنی"),
+    (("سختی", "پیچیدگی"), "🧠", "سختی"),
+    (("طراح",), "✍️", "طراح"),
+]
+
+
+def first_paragraph(html_text):
+    for m in re.finditer(r"<p[^>]*>(.*?)</p>", html_text or "", re.S):
+        t = clean(m.group(1), 10_000)
+        if len(t) > 30:
+            return t
+    return clean(html_text, 10_000)
+
+
+def sentences(text, limit):
+    """Cut text at a sentence end close to limit."""
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    for mark in ("! ", ". ", "؟ ", "! ", "!", ".", "؟"):
+        i = cut.rfind(mark)
+        if i > limit * 0.4:
+            return cut[: i + 1].strip()
+    return cut.rsplit(" ", 1)[0] + "…"
+
+
+def extract_specs(*html_parts):
+    specs = {}
+    for part in html_parts:
+        for li in re.findall(r"<li[^>]*>(.*?)</li>", part or "", re.S):
+            t = clean(li, 300)
+            if ":" not in t:
+                continue
+            key, val = [x.strip() for x in t.split(":", 1)]
+            for kws, emoji, label in SPEC_RULES:
+                if label not in specs and any(k in key for k in kws) and val:
+                    specs[label] = (emoji, val[:80])
+    return [specs[l] + (l,) for _, _, l in SPEC_RULES if l in specs]
+
+
 def product_message(p):
     name = html.unescape(p.get("name", ""))
-    desc = clean(p.get("short_description") or p.get("description"), 350)
+    short_html = p.get("short_description") or ""
+    long_html = p.get("description") or ""
+    hook = first_paragraph(short_html) if short_html else ""
+    if not hook:
+        hook = first_paragraph(long_html)
+    hook = sentences(hook, 260)
+    specs = extract_specs(short_html, long_html)
+
     lines = [f"🎲 <b>{html.escape(name)}</b>", ""]
-    if desc:
-        lines += [html.escape(desc), ""]
+    if hook:
+        lines += [f"✨ {html.escape(hook)}", ""]
+    if specs:
+        lines += [f"{e} {html.escape(l)}: {html.escape(v)}" for e, v, l in specs] + [""]
     price = fmt_price(p)
     if price:
         lines.append(price)
     if p.get("is_in_stock") is False:
-        lines.append("⛔️ ناموجود")
-    lines += ["", f"🆔 {html.escape(CHANNEL)}"]
+        lines.append("⛔️ فعلاً ناموجود")
+    elif price:
+        lines.append("✅ موجود در مای بردگیمز")
+    tags = ["#بازی_فکری"] + ["#" + re.sub(r"\s+", "_", html.unescape(c.get("name", "")))
+                             for c in (p.get("categories") or [])[:2]]
+    lines += ["", " ".join(dict.fromkeys(tags)), f"🆔 {html.escape(CHANNEL)}"]
     img = (p.get("images") or [{}])[0].get("src")
-    return "\n".join(lines), img, "🛒 خرید از سایت", p.get("permalink")
+    return "\n".join(lines)[:1024], img, "🛒 خرید از مای بردگیمز", p.get("permalink")
+
+
+SKIP_HEADINGS = ("سؤالات متداول", "سوالات متداول", "جمع‌بندی", "جمع بندی", "منابع", "نتیجه")
 
 
 def post_message(a):
     title = clean(a.get("title", {}).get("rendered"), 200)
-    excerpt = clean(a.get("excerpt", {}).get("rendered"), 400)
-    lines = [f"📰 <b>{html.escape(title)}</b>", ""]
-    if excerpt:
-        lines += [html.escape(excerpt), ""]
-    lines.append(f"🆔 {html.escape(CHANNEL)}")
+    content = a.get("content", {}).get("rendered") or ""
+    teaser = first_paragraph(content) or clean(a.get("excerpt", {}).get("rendered"), 400)
+    heads = []
+    for h in re.findall(r"<h[23][^>]*>(.*?)</h[23]>", content, re.S):
+        t = clean(h, 70)
+        if t and not any(s in t for s in SKIP_HEADINGS) and t not in heads:
+            heads.append(t)
+    heads = heads[:4]
+
+    def build(teaser_len):
+        lines = [f"📰 <b>{html.escape(title)}</b>", ""]
+        if teaser:
+            lines += [f"💬 {html.escape(sentences(teaser, teaser_len))}", ""]
+        if heads:
+            lines.append("📌 <b>در این مقاله می‌خوانید:</b>")
+            lines += [f"🔹 {html.escape(h)}" for h in heads]
+            lines.append("")
+        lines += ["👇 ادامه‌ی مطلب را در سایت بخوانید", "", f"🆔 {html.escape(CHANNEL)}"]
+        return "\n".join(lines)
+
+    text = build(450)
+    for n in (350, 250, 150):
+        if len(text) <= 1024:
+            break
+        text = build(n)
+
     img = None
     media = (a.get("_embedded") or {}).get("wp:featuredmedia") or []
     if media and isinstance(media[0], dict):
@@ -113,7 +194,7 @@ def post_message(a):
     if not img:
         og = (a.get("yoast_head_json") or {}).get("og_image") or []
         img = og[0].get("url") if og else None
-    return "\n".join(lines), img, "📖 مشاهده کامل", a.get("link")
+    return text[:1024], img, "📖 مطالعه‌ی کامل مقاله", a.get("link")
 
 
 # ---------- telegram ----------
