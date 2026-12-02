@@ -9,6 +9,10 @@ on:
         description: "Queue ALL products + articles to post gradually"
         type: boolean
         default: false
+      post_one_now:
+        description: "Post one item from the queue now, even during night hours"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -33,6 +37,7 @@ jobs:
           BACKFILL: ${{ vars.BACKFILL || '0' }}
           MAX_PER_RUN: "5"
           BUILD_BACKLOG: ${{ inputs.build_backlog && '1' || '0' }}
+          FORCE_ONE: ${{ inputs.post_one_now && '1' || '0' }}
           BACKLOG_PER_RUN: ${{ vars.BACKLOG_PER_RUN || '1' }}
         run: python bot.py
       - name: Save what was posted

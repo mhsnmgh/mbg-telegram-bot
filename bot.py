@@ -25,6 +25,7 @@ MAX_PER_RUN = int(os.environ.get("MAX_PER_RUN", "5"))
 DRY_RUN = os.environ.get("DRY_RUN", "0") == "1"
 BACKLOG_PER_RUN = int(os.environ.get("BACKLOG_PER_RUN", "1"))
 BUILD_BACKLOG = os.environ.get("BUILD_BACKLOG", "0") == "1"
+FORCE_ONE = os.environ.get("FORCE_ONE", "0") == "1"
 INCLUDE_OOS = os.environ.get("BACKLOG_INCLUDE_OOS", "0") == "1"
 STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state.json")
 
@@ -365,7 +366,7 @@ def main():
             time.sleep(3)
     print(f"New items posted: {sent}.")
 
-    if sent == 0 and state.get("backlog") and 9 <= tehran_hour() < 23:
+    if sent == 0 and state.get("backlog") and (FORCE_ONE or 9 <= tehran_hour() < 23):
         n = post_backlog(state, BACKLOG_PER_RUN)
         print(f"Backlog posted: {n}; {len(state['backlog'])} left.")
 
