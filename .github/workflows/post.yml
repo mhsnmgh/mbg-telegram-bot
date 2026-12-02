@@ -2,7 +2,7 @@ name: Post to Telegram
 
 on:
   schedule:
-    - cron: "*/30 * * * *"   # every 30 minutes
+    - cron: "7,37 5-19 * * *"   # every 30 min, 09:00-23:00 Tehran (off-peak minutes)
   workflow_dispatch:         # "Run workflow" button
     inputs:
       build_backlog:
