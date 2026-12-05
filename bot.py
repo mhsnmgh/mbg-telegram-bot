@@ -219,6 +219,35 @@ def tg(method, data):
         return res
 
 
+def send_photo_upload(img, text, markup):
+    """Download the image here and upload it, for when Telegram can't fetch the URL."""
+    try:
+        parts = urllib.parse.urlsplit(img)
+        safe = urllib.parse.urlunsplit(parts._replace(path=urllib.parse.quote(parts.path, safe="/%")))
+        req = urllib.request.Request(safe, headers={"User-Agent": UA})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            data, ctype = r.read(), r.headers.get_content_type() or "image/jpeg"
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "description": f"download failed: {e}"}
+    boundary = "----mbg" + str(random.randint(10**9, 10**10))
+    body = b""
+    for k, v in {"chat_id": CHANNEL, "caption": text[:1024], "parse_mode": "HTML",
+                 "reply_markup": markup}.items():
+        body += (f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n'
+                 f"{v}\r\n").encode()
+    ext = {"image/png": "png", "image/webp": "webp"}.get(ctype, "jpg")
+    body += (f'--{boundary}\r\nContent-Disposition: form-data; name="photo"; '
+             f'filename="photo.{ext}"\r\nContent-Type: {ctype}\r\n\r\n').encode()
+    body += data + f"\r\n--{boundary}--\r\n".encode()
+    req = urllib.request.Request(f"https://api.telegram.org/bot{TOKEN}/sendPhoto", data=body,
+                                 headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        return json.loads(e.read().decode() or "{}")
+
+
 def send(text, img, btn_text, link):
     markup = json.dumps({"inline_keyboard": [[{"text": btn_text, "url": link}]]})
     if DRY_RUN:
@@ -229,7 +258,11 @@ def send(text, img, btn_text, link):
                                "parse_mode": "HTML", "reply_markup": markup})
         if res.get("ok"):
             return True
-        print("sendPhoto failed, falling back to text:", res.get("description"))
+        print("sendPhoto by URL failed:", res.get("description"), "| uploading file instead")
+        res = send_photo_upload(img, text, markup)
+        if res.get("ok"):
+            return True
+        print("sendPhoto upload failed, falling back to text:", res.get("description"))
     res = tg("sendMessage", {"chat_id": CHANNEL, "text": text, "parse_mode": "HTML",
                              "reply_markup": markup, "disable_web_page_preview": "false"})
     if not res.get("ok"):
